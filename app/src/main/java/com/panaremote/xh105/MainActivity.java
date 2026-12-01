@@ -18,8 +18,9 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
+import android.view.WindowManager;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -34,21 +35,37 @@ import java.util.Map;
 
 public class MainActivity extends Activity {
 
-    private static final int BG = Color.parseColor("#121417");
-    private static final int BODY = Color.parseColor("#1E2226");
-    private static final int KEY = Color.parseColor("#2C3238");
-    private static final int KEY_PRESSED = Color.parseColor("#4A535C");
-    private static final int RED = Color.parseColor("#D7263D");
-    private static final int BLUE = Color.parseColor("#3E7CB1");
-    private static final int WARN = Color.parseColor("#F0A202");
+    // palette
+    private static final int BG = Color.parseColor("#0E1116");
+    private static final int CARD = Color.parseColor("#161B22");
+    private static final int KEY = Color.parseColor("#222A34");
+    private static final int KEY_DOWN = Color.parseColor("#34404E");
+    private static final int ACCENT = Color.parseColor("#3D7BFF");
+    private static final int ACCENT_DOWN = Color.parseColor("#2A5BC4");
+    private static final int POWER = Color.parseColor("#E5484D");
+    private static final int POWER_DOWN = Color.parseColor("#B8363A");
+    private static final int TEXT = Color.parseColor("#E8EDF2");
+    private static final int MUTED = Color.parseColor("#8B98A5");
+    private static final int AMBER = Color.parseColor("#F5A524");
+    private static final int LED_OFF = Color.parseColor("#2A1416");
+    private static final int LED_ON = Color.parseColor("#FF3B3B");
+
+    private static final int S_NORMAL = 0, S_ACCENT = 1, S_POWER = 2, S_FLAT = 3;
 
     private ConsumerIrManager ir;
     private SharedPreferences prefs;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private Runnable repeater;
-    private boolean editMode = false;
-    private TextView status, editToggle;
-    private final Map<String, Button> buttons = new HashMap<>();
+    private Runnable repeater, autoScan;
+    private boolean editMode;
+
+    private View led;
+    private TextView status, editBanner;
+    private final List<TextView> tabs = new ArrayList<>();
+    private final List<View> pages = new ArrayList<>();
+    private final Map<String, View> dots = new HashMap<>();
+    private final Map<String, TextView> keyViews = new HashMap<>();
+
+    // ================================================================ lifecycle
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -56,159 +73,333 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences("remote", MODE_PRIVATE);
         ir = (ConsumerIrManager) getSystemService(Context.CONSUMER_IR_SERVICE);
         getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
+        applyKeepScreenOn();
         setContentView(buildUi());
+        selectTab(prefs.getInt("tab", 0));
 
         if (ir == null || !ir.hasIrEmitter()) {
             new AlertDialog.Builder(this)
                     .setTitle("לא נמצא משדר אינפרא-אדום")
-                    .setMessage("המכשיר לא מדווח על משדר IR. האפליקציה תיפתח, אבל לא תוכל לשלוח פקודות.")
+                    .setMessage("הטלפון לא מדווח על משדר IR, ולכן לא ניתן לשלוח פקודות.")
                     .setPositiveButton("הבנתי", null)
                     .show();
         }
     }
 
-    // ------------------------------------------------------------------ UI
+    @Override
+    protected void onPause() {
+        super.onPause();
+        stopRepeat();
+        stopAutoScan();
+    }
 
     private int dp(float v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
-    private View buildUi() {
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BG);
-        scroll.setFillViewport(true);
+    // ================================================================ layout
 
+    private View buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(14), dp(12), dp(14), dp(16));
-        scroll.addView(root);
+        root.setBackgroundColor(BG);
 
-        // header
-        LinearLayout header = new LinearLayout(this);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-        TextView title = new TextView(this);
-        title.setText("Panasonic SC-XH105");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(18);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        header.addView(headerButton("🔍", v -> showFinder()));
-        editToggle = headerButton("✎", v -> toggleEdit());
-        header.addView(editToggle);
-        header.addView(headerButton("⚙", v -> showSettings()));
-        root.addView(header);
+        root.addView(buildHeader());
+        root.addView(buildTabs());
 
-        // body of the remote
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-        body.setPadding(dp(10), dp(12), dp(10), dp(12));
-        GradientDrawable bodyBg = new GradientDrawable();
-        bodyBg.setColor(BODY);
-        bodyBg.setCornerRadius(dp(26));
-        body.setBackground(bodyBg);
-        LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bodyLp.topMargin = dp(10);
-        root.addView(body, bodyLp);
+        editBanner = new TextView(this);
+        editBanner.setText("מצב עריכה: הקש על כפתור כדי לבחור את הקוד שלו  ·  הקש כאן לסיום");
+        editBanner.setTextColor(Color.BLACK);
+        editBanner.setTextSize(13);
+        editBanner.setGravity(Gravity.CENTER);
+        editBanner.setPadding(dp(12), dp(8), dp(12), dp(8));
+        editBanner.setBackgroundColor(AMBER);
+        editBanner.setVisibility(View.GONE);
+        editBanner.setOnClickListener(v -> setEditMode(false));
+        root.addView(editBanner);
 
-        body.addView(row("POWER", "TV_POWER", "TV_INPUT"));
-        body.addView(row("SUBTITLE", "SETUP", "TV_VOLUP"));
-        body.addView(row("SRC_DVD", "AUDIO", "TV_VOLDN"));
-        body.addView(row("SRC_USB", "SRC_AUX", "VOLUP"));
-        body.addView(row("SRC_RADIO", "MUTE", "VOLDN"));
-        body.addView(gap(8));
-        body.addView(row("PREV", "STOP", "NEXT"));
-        body.addView(row("REW", "PLAY", "FF"));
-        body.addView(row("PAUSE", "", "EJECT"));
-        body.addView(gap(8));
-        body.addView(row("TOPMENU", "", "MENU"));
-        body.addView(row("", "UP", ""));
-        body.addView(row("LEFT", "OK", "RIGHT"));
-        body.addView(row("", "DOWN", ""));
-        body.addView(row("OPTION", "", "RETURN"));
-        body.addView(gap(8));
-        body.addView(row("SOUND", "SRD", "SLOW", "FRAME"));
-        body.addView(gap(8));
-        body.addView(row("N1", "N2", "N3"));
-        body.addView(row("N4", "N5", "N6"));
-        body.addView(row("N7", "N8", "N9"));
-        body.addView(row("CANCEL", "N0", "N10"));
-
-        TextView brand = new TextView(this);
-        brand.setText("Panasonic\nTHEATER SYSTEM");
-        brand.setTextColor(Color.parseColor("#AAB2BA"));
-        brand.setGravity(Gravity.CENTER);
-        brand.setPadding(0, dp(10), 0, 0);
-        body.addView(brand);
+        FrameLayout pager = new FrameLayout(this);
+        pages.add(scroll(buildMainPage()));
+        pages.add(scroll(buildNumbersPage()));
+        pages.add(scroll(buildTvPage()));
+        for (View p : pages) pager.addView(p);
+        root.addView(pager, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
         status = new TextView(this);
-        status.setTextColor(Color.parseColor("#8FA3B5"));
+        status.setTextColor(MUTED);
         status.setTextSize(12);
         status.setGravity(Gravity.CENTER);
-        status.setPadding(0, dp(10), 0, 0);
-        status.setText("כפתור עם מסגרת כתומה = קוד שעדיין לא אומת");
+        status.setPadding(dp(8), dp(6), dp(8), dp(10));
+        status.setText("נקודה כתומה על כפתור = קוד שעדיין לא אומת בדגם שלך");
         root.addView(status);
 
-        refreshKeyStyles();
-        return scroll;
+        refreshKeys();
+        return root;
     }
 
-    private TextView headerButton(String text, View.OnClickListener l) {
+    private View buildHeader() {
+        LinearLayout h = new LinearLayout(this);
+        h.setGravity(Gravity.CENTER_VERTICAL);
+        h.setPadding(dp(18), dp(14), dp(8), dp(6));
+
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        TextView t = text("Panasonic", 20, TEXT, true);
+        TextView st = text("SC-XH105 · שלט אינפרא-אדום", 13, MUTED, false);
+        titles.addView(t);
+        titles.addView(st);
+        h.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+
+        led = new View(this);
+        led.setBackground(oval(LED_OFF));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(12), dp(12));
+        lp.setMargins(dp(8), 0, dp(8), 0);
+        h.addView(led, lp);
+
+        TextView menu = text("⋮", 26, TEXT, true);
+        menu.setPadding(dp(14), dp(2), dp(14), dp(6));
+        menu.setOnClickListener(v -> showMenu());
+        h.addView(menu);
+        return h;
+    }
+
+    private View buildTabs() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setPadding(dp(14), dp(6), dp(14), dp(8));
+        String[] names = {"שלט", "מספרים ושמע", "טלוויזיה"};
+        LinearLayout seg = new LinearLayout(this);
+        seg.setBackground(round(CARD, 14));
+        seg.setPadding(dp(4), dp(4), dp(4), dp(4));
+        for (int i = 0; i < names.length; i++) {
+            final int idx = i;
+            TextView tab = text(names[i], 14, MUTED, true);
+            tab.setGravity(Gravity.CENTER);
+            tab.setPadding(0, dp(9), 0, dp(9));
+            tab.setOnClickListener(v -> selectTab(idx));
+            tabs.add(tab);
+            seg.addView(tab, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        }
+        bar.addView(seg, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return bar;
+    }
+
+    private void selectTab(int idx) {
+        if (idx < 0 || idx >= pages.size()) idx = 0;
+        for (int i = 0; i < pages.size(); i++) {
+            boolean on = i == idx;
+            pages.get(i).setVisibility(on ? View.VISIBLE : View.GONE);
+            tabs.get(i).setTextColor(on ? Color.WHITE : MUTED);
+            tabs.get(i).setBackground(on ? round(KEY_DOWN, 11) : null);
+        }
+        prefs.edit().putInt("tab", idx).apply();
+    }
+
+    private ScrollView scroll(View content) {
+        ScrollView s = new ScrollView(this);
+        s.setFillViewport(true);
+        s.addView(content);
+        return s;
+    }
+
+    private LinearLayout page() {
+        LinearLayout p = new LinearLayout(this);
+        p.setOrientation(LinearLayout.VERTICAL);
+        p.setPadding(dp(14), dp(2), dp(14), dp(14));
+        p.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        return p;
+    }
+
+    // ---------------------------------------------------------------- page 1: main remote
+
+    private View buildMainPage() {
+        LinearLayout p = page();
+
+        // power
+        LinearLayout powerRow = new LinearLayout(this);
+        powerRow.setGravity(Gravity.CENTER);
+        powerRow.setPadding(0, dp(6), 0, dp(10));
+        View power = key("POWER", S_POWER, 30);
+        powerRow.addView(power, new LinearLayout.LayoutParams(dp(84), dp(84)));
+        p.addView(powerRow);
+
+        // sources
+        LinearLayout src = card("מקור");
+        src.addView(row(52, key("SRC_DVD", S_FLAT, 15), key("SRC_USB", S_FLAT, 15),
+                key("SRC_AUX", S_FLAT, 15), key("SRC_RADIO", S_FLAT, 15)));
+        p.addView(src);
+
+        // volume
+        LinearLayout vol = card("עוצמה");
+        vol.addView(row(64, key("VOLDN", S_NORMAL, 30), key("MUTE", S_NORMAL, 15), key("VOLUP", S_NORMAL, 30)));
+        p.addView(vol);
+
+        // playback
+        LinearLayout play = card("ניגון");
+        play.addView(row(56, key("PREV", S_NORMAL, 20), key("REW", S_NORMAL, 20),
+                key("PLAY", S_ACCENT, 22), key("FF", S_NORMAL, 20), key("NEXT", S_NORMAL, 20)));
+        play.addView(row(48, key("STOP", S_NORMAL, 18), key("PAUSE", S_NORMAL, 18)));
+        p.addView(play);
+
+        // navigation
+        LinearLayout nav = card("תפריטים וניווט");
+        nav.addView(row(46, key("TOPMENU", S_FLAT, 13), key("MENU", S_FLAT, 13)));
+        nav.addView(buildDpad());
+        nav.addView(row(46, key("RETURN", S_FLAT, 20), key("OPTION", S_FLAT, 13)));
+        p.addView(nav);
+        return p;
+    }
+
+    private View buildDpad() {
+        int size = dp(236);
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(0, dp(8), 0, dp(8));
+
+        LinearLayout pad = new LinearLayout(this);
+        pad.setOrientation(LinearLayout.VERTICAL);
+        pad.setBackground(oval(KEY));
+        pad.setPadding(dp(8), dp(8), dp(8), dp(8));
+
+        pad.addView(row(0, spacer(), key("UP", S_FLAT, 22), spacer()), weightRow());
+        pad.addView(row(0, key("LEFT", S_FLAT, 22), key("OK", S_ACCENT, 18), key("RIGHT", S_FLAT, 22)), weightRow());
+        pad.addView(row(0, spacer(), key("DOWN", S_FLAT, 22), spacer()), weightRow());
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(size, size, Gravity.CENTER_HORIZONTAL);
+        wrap.addView(pad, lp);
+        return wrap;
+    }
+
+    private LinearLayout.LayoutParams weightRow() {
+        return new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1);
+    }
+
+    // ---------------------------------------------------------------- page 2: numbers & audio
+
+    private View buildNumbersPage() {
+        LinearLayout p = page();
+
+        LinearLayout nums = card("מספרים");
+        nums.addView(row(58, key("N1", S_NORMAL, 22), key("N2", S_NORMAL, 22), key("N3", S_NORMAL, 22)));
+        nums.addView(row(58, key("N4", S_NORMAL, 22), key("N5", S_NORMAL, 22), key("N6", S_NORMAL, 22)));
+        nums.addView(row(58, key("N7", S_NORMAL, 22), key("N8", S_NORMAL, 22), key("N9", S_NORMAL, 22)));
+        nums.addView(row(58, key("CANCEL", S_FLAT, 13), key("N0", S_NORMAL, 22), key("N10", S_FLAT, 18)));
+        p.addView(nums);
+
+        LinearLayout disc = card("דיסק");
+        disc.addView(row(50, key("SUBTITLE", S_FLAT, 13), key("AUDIO", S_FLAT, 13), key("SETUP", S_FLAT, 13)));
+        disc.addView(row(50, key("SLOW", S_FLAT, 13), key("FRAME", S_FLAT, 13)));
+        p.addView(disc);
+
+        LinearLayout snd = card("צליל");
+        snd.addView(row(50, key("SOUND", S_FLAT, 13), key("SRD", S_FLAT, 13)));
+        p.addView(snd);
+        return p;
+    }
+
+    // ---------------------------------------------------------------- page 3: TV
+
+    private View buildTvPage() {
+        LinearLayout p = page();
+        LinearLayout tv = card("טלוויזיה Panasonic");
+        tv.addView(row(64, key("TV_POWER", S_POWER, 16), key("TV_INPUT", S_FLAT, 14)));
+        tv.addView(row(64, key("TV_VOLDN", S_NORMAL, 30), key("TV_VOLUP", S_NORMAL, 30)));
+        p.addView(tv);
+
+        TextView note = text("הכפתורים האלה שולטים בטלוויזיה של Panasonic, כמו בשלט המקורי.", 13, MUTED, false);
+        note.setGravity(Gravity.CENTER);
+        note.setPadding(dp(8), dp(12), dp(8), 0);
+        p.addView(note);
+        return p;
+    }
+
+    // ---------------------------------------------------------------- building blocks
+
+    private TextView text(String s, float size, int color, boolean bold) {
         TextView t = new TextView(this);
-        t.setText(text);
-        t.setTextSize(20);
-        t.setTextColor(Color.WHITE);
-        t.setGravity(Gravity.CENTER);
-        t.setPadding(dp(12), dp(6), dp(12), dp(6));
-        t.setOnClickListener(l);
+        t.setText(s);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
         return t;
     }
 
-    private View gap(int h) {
-        View v = new View(this);
-        v.setLayoutParams(new LinearLayout.LayoutParams(1, dp(h)));
-        return v;
+    private GradientDrawable round(int color, float radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radiusDp));
+        return g;
     }
 
-    private LinearLayout row(String... ids) {
+    private GradientDrawable oval(int color) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(color);
+        return g;
+    }
+
+    private LinearLayout card(String title) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(round(CARD, 22));
+        c.setPadding(dp(10), dp(10), dp(10), dp(10));
+        TextView t = text(title, 13, MUTED, true);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(0, 0, 0, dp(4));
+        c.addView(t);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(10);
+        c.setLayoutParams(lp);
+        return c;
+    }
+
+    private View spacer() {
+        return new View(this);
+    }
+
+    /** A row of equally wide views; heightDp 0 = fill parent height. */
+    private LinearLayout row(int heightDp, View... views) {
         LinearLayout r = new LinearLayout(this);
         r.setOrientation(LinearLayout.HORIZONTAL);
-        for (String id : ids) {
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(54), 1);
-            lp.setMargins(dp(5), dp(4), dp(5), dp(4));
-            if (id.isEmpty()) {
-                r.addView(new View(this), lp);
-                continue;
-            }
-            r.addView(makeKey(IrCodes.KEYS.get(id)), lp);
+        for (View v : views) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                    heightDp == 0 ? ViewGroup.LayoutParams.MATCH_PARENT : dp(heightDp), 1);
+            lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+            r.addView(v, lp);
         }
         return r;
     }
 
-    private Button makeKey(final IrCodes.Key key) {
-        Button b = new Button(this);
-        b.setAllCaps(false);
-        b.setText(key.label);
-        b.setTextColor(Color.WHITE);
-        b.setTextSize(key.label.length() > 6 ? 12 : 16);
-        b.setPadding(0, 0, 0, 0);
-        b.setStateListAnimator(null);
-        buttons.put(key.id, b);
+    private View key(final String id, final int style, float textSize) {
+        final IrCodes.Key k = IrCodes.KEYS.get(id);
+        FrameLayout box = new FrameLayout(this);
+
+        TextView b = text(k.label, textSize, TEXT, true);
+        b.setGravity(Gravity.CENTER);
+        b.setContentDescription(k.hebrew);
+        b.setBackground(keyBackground(style));
+        box.addView(b, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        keyViews.put(id, b);
+
+        View dot = new View(this);
+        dot.setBackground(oval(AMBER));
+        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(dp(7), dp(7), Gravity.TOP | Gravity.RIGHT);
+        dlp.setMargins(0, dp(7), dp(9), 0);
+        box.addView(dot, dlp);
+        dots.put(id, dot);
 
         b.setOnTouchListener((v, ev) -> {
             switch (ev.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     v.setPressed(true);
-                    if (editMode) return true;
-                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                    press(key);
+                    if (!editMode) {
+                        if (prefs.getBoolean("haptic", true)) v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                        press(k);
+                    }
                     return true;
                 case MotionEvent.ACTION_UP:
                     v.setPressed(false);
                     stopRepeat();
-                    if (editMode) showKeyEditor(key);
+                    if (editMode) showKeyEditor(k);
                     return true;
                 case MotionEvent.ACTION_CANCEL:
                     v.setPressed(false);
@@ -217,55 +408,52 @@ public class MainActivity extends Activity {
             }
             return false;
         });
-        return b;
+        return box;
     }
 
-    private void refreshKeyStyles() {
-        for (Map.Entry<String, Button> e : buttons.entrySet()) {
-            IrCodes.Key key = IrCodes.KEYS.get(e.getKey());
-            int base = KEY;
-            if (key.id.equals("POWER") || key.id.equals("TV_POWER")) base = RED;
-            else if (key.id.startsWith("N") && key.id.length() <= 3 && !key.id.equals("NEXT")) base = KEY;
-            else if ("PREV STOP NEXT REW PLAY FF PAUSE EJECT".contains(key.id)) base = BLUE;
-            boolean known = IrCodes.resolve(prefs, key) != null;
-            boolean trusted = key.verified || IrCodes.isCustom(prefs, key);
-            e.getValue().setBackground(keyBackground(base, !(known && trusted)));
-            e.getValue().setAlpha(known ? 1f : 0.55f);
+    private StateListDrawable keyBackground(int style) {
+        int up, down;
+        switch (style) {
+            case S_ACCENT: up = ACCENT; down = ACCENT_DOWN; break;
+            case S_POWER: up = POWER; down = POWER_DOWN; break;
+            case S_FLAT: up = Color.parseColor("#1C232C"); down = KEY_DOWN; break;
+            default: up = KEY; down = KEY_DOWN;
         }
-    }
-
-    private StateListDrawable keyBackground(int color, boolean warn) {
+        float r = style == S_POWER ? 60 : 16;
         StateListDrawable s = new StateListDrawable();
-        s.addState(new int[]{android.R.attr.state_pressed}, roundRect(KEY_PRESSED, warn));
-        s.addState(new int[]{}, roundRect(color, warn));
+        s.addState(new int[]{android.R.attr.state_pressed}, round(down, r));
+        s.addState(new int[]{}, round(up, r));
         return s;
     }
 
-    private GradientDrawable roundRect(int color, boolean warn) {
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(color);
-        g.setCornerRadius(dp(14));
-        if (warn) g.setStroke(dp(2), WARN);
-        return g;
+    private void refreshKeys() {
+        for (Map.Entry<String, View> e : dots.entrySet()) {
+            IrCodes.Key k = IrCodes.KEYS.get(e.getKey());
+            boolean custom = IrCodes.isCustom(prefs, k);
+            int[] code = IrCodes.resolve(prefs, k);
+            boolean warn = !custom && k.confidence != IrCodes.SURE;
+            e.getValue().setVisibility(warn ? View.VISIBLE : View.GONE);
+            keyViews.get(e.getKey()).setAlpha(code == null ? 0.45f : 1f);
+        }
     }
 
-    // ------------------------------------------------------------------ sending
+    // ================================================================ sending
 
-    private void press(IrCodes.Key key) {
-        int[] c = IrCodes.resolve(prefs, key);
+    private void press(final IrCodes.Key k) {
+        final int[] c = IrCodes.resolve(prefs, k);
         if (c == null) {
-            toast("לכפתור " + key.label + " עדיין אין קוד. היכנס למצב עריכה (✎) כדי להגדיר אותו.");
+            status.setText(k.hebrew + ": עדיין אין קוד. בתפריט ⋮ בחר \"עריכת קודים\".");
             return;
         }
-        send(c[0], c[1], c[2], key.label);
-        if (key.repeat) {
+        send(c, k.hebrew);
+        if (k.repeat) {
             repeater = new Runnable() {
                 @Override public void run() {
-                    send(c[0], c[1], c[2], null);
-                    handler.postDelayed(this, 140);
+                    send(c, null);
+                    handler.postDelayed(this, 130);
                 }
             };
-            handler.postDelayed(repeater, 450);
+            handler.postDelayed(repeater, 420);
         }
     }
 
@@ -274,228 +462,216 @@ public class MainActivity extends Activity {
         repeater = null;
     }
 
-    private void send(int d, int s, int f, String label) {
-        String desc = d + "." + s + " : " + f + "   [" + PanasonicIr.describe(d, s, f) + "]";
-        if (label != null) status.setText((label.isEmpty() ? "" : label + "  →  ") + desc);
-        if (ir == null || !ir.hasIrEmitter()) {
-            if (label != null) toast("אין משדר IR במכשיר");
-            return;
-        }
+    private final Runnable ledOff = () -> led.setBackground(oval(LED_OFF));
+
+    private void send(int[] c, String label) {
+        if (label != null) status.setText(label + "   ·   " + IrCodes.format(c));
+        led.setBackground(oval(LED_ON));
+        handler.removeCallbacks(ledOff);
+        handler.postDelayed(ledOff, 160);
+        if (ir == null || !ir.hasIrEmitter()) return;
         try {
-            ir.transmit(PanasonicIr.CARRIER_HZ, PanasonicIr.pattern(d, s, f, 1));
+            ir.transmit(PanasonicIr.CARRIER_HZ, PanasonicIr.pattern(c[0], c[1], c[2], 1));
         } catch (Exception ex) {
-            toast("שגיאה בשליחה: " + ex.getMessage());
+            status.setText("שגיאה בשליחה: " + ex.getMessage());
         }
     }
 
-    // ------------------------------------------------------------------ edit mode
+    // ================================================================ menu
 
-    private void toggleEdit() {
-        editMode = !editMode;
-        editToggle.setTextColor(editMode ? WARN : Color.WHITE);
-        status.setText(editMode ? "מצב עריכה: הקש על כפתור כדי לשנות את הקוד שלו" : "מצב רגיל");
-    }
-
-    private EditText numberField(String hint, int value) {
-        EditText e = new EditText(this);
-        e.setHint(hint);
-        e.setInputType(InputType.TYPE_CLASS_NUMBER);
-        e.setGravity(Gravity.CENTER);
-        if (value >= 0) e.setText(String.valueOf(value));
-        return e;
-    }
-
-    private int readNum(EditText e, int fallback) {
-        try {
-            int v = Integer.parseInt(e.getText().toString().trim());
-            return Math.max(0, Math.min(255, v));
-        } catch (NumberFormatException ex) {
-            return fallback;
-        }
-    }
-
-    private LinearLayout labeledRow(String[] labels, View[] fields) {
-        LinearLayout row = new LinearLayout(this);
-        row.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-        for (int i = 0; i < fields.length; i++) {
-            LinearLayout col = new LinearLayout(this);
-            col.setOrientation(LinearLayout.VERTICAL);
-            TextView t = new TextView(this);
-            t.setText(labels[i]);
-            t.setGravity(Gravity.CENTER);
-            col.addView(t);
-            col.addView(fields[i]);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-            lp.setMargins(dp(4), 0, dp(4), 0);
-            row.addView(col, lp);
-        }
-        return row;
-    }
-
-    private void showKeyEditor(final IrCodes.Key key) {
-        int[] c = IrCodes.resolve(prefs, key);
-        int g = key.id.equals("POWER") ? IrCodes.powerGroup(prefs) : key.group;
-        final EditText d = numberField("Device", c != null ? c[0] : IrCodes.groupDevice(prefs, g));
-        final EditText s = numberField("Sub", c != null ? c[1] : IrCodes.groupSub(prefs, g));
-        final EditText f = numberField("Function", c != null ? c[2] : -1);
-
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(16), dp(8), dp(16), 0);
-        TextView info = new TextView(this);
-        info.setText("קבוצה: " + IrCodes.GROUP_NAMES[g] + (key.verified ? "" : "\nקוד ברירת המחדל לכפתור זה לא אומת."));
-        box.addView(info);
-        box.addView(labeledRow(new String[]{"Device", "Subdevice", "Function"}, new View[]{d, s, f}));
-
-        final AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("קוד לכפתור " + key.label)
-                .setView(box)
-                .setPositiveButton("שמור", (di, w) -> {
-                    if (f.getText().toString().trim().isEmpty()) { toast("חסר מספר Function"); return; }
-                    IrCodes.setCustom(prefs, key, readNum(d, 0), readNum(s, 0), readNum(f, 0));
-                    refreshKeyStyles();
-                    toast("נשמר");
-                })
-                .setNeutralButton("נסה", null)
-                .setNegativeButton("ברירת מחדל", (di, w) -> {
-                    IrCodes.clearCustom(prefs, key);
-                    refreshKeyStyles();
-                })
-                .create();
-        dlg.setOnShowListener(x -> dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
-            if (f.getText().toString().trim().isEmpty()) { toast("חסר מספר Function"); return; }
-            send(readNum(d, 0), readNum(s, 0), readNum(f, 0), "בדיקה");
-        }));
-        dlg.show();
-    }
-
-    // ------------------------------------------------------------------ settings
-
-    private void showSettings() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(16), dp(8), dp(16), 0);
-
-        final EditText[][] fields = new EditText[3][2];
-        for (int g = 0; g < 3; g++) {
-            TextView t = new TextView(this);
-            t.setText(IrCodes.GROUP_NAMES[g] + "  (ברירת מחדל " + IrCodes.DEFAULT_DEVICE[g] + "." + IrCodes.DEFAULT_SUB[g] + ")");
-            t.setTypeface(Typeface.DEFAULT_BOLD);
-            t.setPadding(0, dp(10), 0, 0);
-            box.addView(t);
-            fields[g][0] = numberField("Device", IrCodes.groupDevice(prefs, g));
-            fields[g][1] = numberField("Sub", IrCodes.groupSub(prefs, g));
-            box.addView(labeledRow(new String[]{"Device", "Subdevice"}, new View[]{fields[g][0], fields[g][1]}));
-        }
-
-        TextView pt = new TextView(this);
-        pt.setText("הכפתור האדום (הדלקה/כיבוי) שולח בקבוצה:");
-        pt.setPadding(0, dp(12), 0, 0);
-        box.addView(pt);
-        final RadioGroup rg = new RadioGroup(this);
-        RadioButton rDvd = new RadioButton(this); rDvd.setText("DVD (176) – ברירת מחדל"); rDvd.setId(View.generateViewId());
-        RadioButton rAmp = new RadioButton(this); rAmp.setText("מגבר (160)"); rAmp.setId(View.generateViewId());
-        rg.addView(rDvd); rg.addView(rAmp);
-        rg.check(IrCodes.powerGroup(prefs) == IrCodes.GROUP_AMP ? rAmp.getId() : rDvd.getId());
-        box.addView(rg);
-
-        ScrollView sv = new ScrollView(this);
-        sv.addView(box);
-
+    private void showMenu() {
+        String[] items = {
+                editMode ? "סיום עריכת קודים" : "עריכת קודים לכפתורים",
+                "מאתר קודים (סריקה)",
+                "הגדרות",
+                "על הקודים"
+        };
         new AlertDialog.Builder(this)
-                .setTitle("הגדרות קודים")
-                .setView(sv)
-                .setPositiveButton("שמור", (di, w) -> {
-                    for (int g = 0; g < 3; g++) {
-                        IrCodes.setGroup(prefs, g, readNum(fields[g][0], IrCodes.DEFAULT_DEVICE[g]),
-                                readNum(fields[g][1], IrCodes.DEFAULT_SUB[g]));
-                    }
-                    prefs.edit().putInt("power_group",
-                            rg.getCheckedRadioButtonId() == rAmp.getId() ? IrCodes.GROUP_AMP : IrCodes.GROUP_DVD).apply();
-                    refreshKeyStyles();
-                    toast("נשמר");
+                .setItems(items, (d, which) -> {
+                    if (which == 0) setEditMode(!editMode);
+                    else if (which == 1) showFinder(null);
+                    else if (which == 2) showSettings();
+                    else showAbout();
                 })
-                .setNeutralButton("איפוס מלא", (di, w) -> new AlertDialog.Builder(this)
-                        .setMessage("למחוק את כל השינויים ולחזור לקודי ברירת המחדל?")
-                        .setPositiveButton("כן", (a, b) -> { prefs.edit().clear().apply(); refreshKeyStyles(); })
-                        .setNegativeButton("לא", null).show())
-                .setNegativeButton("ביטול", null)
                 .show();
     }
 
-    // ------------------------------------------------------------------ code finder
+    private void setEditMode(boolean on) {
+        editMode = on;
+        editBanner.setVisibility(on ? View.VISIBLE : View.GONE);
+    }
 
-    private Runnable autoScan;
+    private void showAbout() {
+        new AlertDialog.Builder(this)
+                .setTitle("על הקודים")
+                .setMessage("פרוטוקול Panasonic (Kaseikyo), 37kHz.\n\n"
+                        + "מערכת הקולנוע: מכשיר 160\n"
+                        + "  160.0  עוצמה, השתקה ומקורות\n"
+                        + "  160.4  רדיו\n"
+                        + "  160.16 צליל\n"
+                        + "  160.28 הדלקה, מספרים ודילוג\n"
+                        + "  160.34 ניגון ותפריטים\n"
+                        + "טלוויזיה: 128.0\n\n"
+                        + "נקודה כתומה = קוד שלא אומת בדגם הזה. אפשר לנסות קודים חלופיים במצב עריכה.")
+                .setPositiveButton("סגור", null)
+                .show();
+    }
 
-    private void showFinder() {
+    // ================================================================ key editor
+
+    private void showKeyEditor(final IrCodes.Key k) {
+        int[] cur = IrCodes.resolve(prefs, k);
+
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(16), dp(8), dp(16), 0);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+
+        String conf = IrCodes.isCustom(prefs, k) ? "קוד שבחרת בעצמך"
+                : k.confidence == IrCodes.SURE ? "קוד מאומת"
+                : k.confidence == IrCodes.LIKELY ? "קוד סביר, לא אומת בדגם הזה"
+                : "אין קוד ידוע";
+        TextView info = new TextView(this);
+        info.setText(conf);
+        box.addView(info);
+
+        final EditText field = new EditText(this);
+        field.setHint("160.34:198");
+        field.setInputType(InputType.TYPE_CLASS_PHONE);
+        field.setGravity(Gravity.CENTER);
+        field.setTextSize(20);
+        if (cur != null) field.setText(IrCodes.format(cur));
+        box.addView(field);
+
+        List<int[]> candidates = new ArrayList<>();
+        if (k.code != null) candidates.add(k.code);
+        for (int[] a : k.alts) candidates.add(a);
+        if (!candidates.isEmpty()) {
+            TextView t = new TextView(this);
+            t.setText("קודים אפשריים (הקשה שולחת וממלאת):");
+            t.setPadding(0, dp(10), 0, dp(4));
+            box.addView(t);
+            LinearLayout chips = new LinearLayout(this);
+            chips.setOrientation(LinearLayout.VERTICAL);
+            for (final int[] cand : candidates) {
+                TextView chip = text(IrCodes.format(cand) + (cand == k.code ? "   (ברירת מחדל)" : ""), 15, TEXT, false);
+                chip.setGravity(Gravity.CENTER);
+                chip.setPadding(dp(10), dp(10), dp(10), dp(10));
+                chip.setBackground(round(KEY, 12));
+                chip.setOnClickListener(v -> {
+                    field.setText(IrCodes.format(cand));
+                    send(cand, "בדיקה");
+                });
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.topMargin = dp(6);
+                chips.addView(chip, lp);
+            }
+            box.addView(chips);
+        }
+
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle(k.hebrew + "  (" + k.label + ")")
+                .setView(box)
+                .setPositiveButton("שמור", null)
+                .setNeutralButton("נסה", null)
+                .setNegativeButton("ברירת מחדל", (d, w) -> {
+                    IrCodes.clearCustom(prefs, k);
+                    refreshKeys();
+                })
+                .create();
+        dlg.setOnShowListener(x -> {
+            dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                int[] c = IrCodes.parse(field.getText().toString());
+                if (c == null) toast("כתוב קוד בצורה 160.34:198");
+                else send(c, "בדיקה");
+            });
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                int[] c = IrCodes.parse(field.getText().toString());
+                if (c == null) { toast("כתוב קוד בצורה 160.34:198"); return; }
+                IrCodes.setCustom(prefs, k, c);
+                refreshKeys();
+                toast("נשמר");
+                dlg.dismiss();
+            });
+        });
+        dlg.show();
+    }
+
+    // ================================================================ code finder
+
+    private void stopAutoScan() {
+        if (autoScan != null) handler.removeCallbacks(autoScan);
+        autoScan = null;
+    }
+
+    private void showFinder(int[] start) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
 
         TextView help = new TextView(this);
-        help.setText("כוון את הטלפון למערכת. בחר מה לסרוק, ולחץ \"הבא\" (או סריקה אוטומטית) עד שהמערכת מגיבה. "
-                + "אחר כך שמור את הקוד לכפתור הרצוי.\n"
-                + "דוגמה: לא עובד VOL+? השאר Device=160, Function=32 וסרוק Subdevice.");
+        help.setText("כוון את הטלפון למערכת ולחץ \"הבא\" (או \"אוטו\") עד שהמערכת מגיבה. אז לחץ \"שמור לכפתור\".\n"
+                + "רוב פקודות הדיסק נמצאות ב-160.34, והפעלה ומספרים ב-160.28.");
         box.addView(help);
 
-        final EditText d = numberField("Device", 160);
-        final EditText s = numberField("Sub", 0);
-        final EditText f = numberField("Function", 32);
-        box.addView(labeledRow(new String[]{"Device", "Subdevice", "Function"}, new View[]{d, s, f}));
+        final EditText field = new EditText(this);
+        field.setInputType(InputType.TYPE_CLASS_PHONE);
+        field.setGravity(Gravity.CENTER);
+        field.setTextSize(22);
+        field.setText(IrCodes.format(start != null ? start : new int[]{160, 34, 0}));
+        box.addView(field);
 
         final RadioGroup rg = new RadioGroup(this);
         rg.setOrientation(RadioGroup.HORIZONTAL);
-        final RadioButton bySub = new RadioButton(this); bySub.setText("סרוק Subdevice"); bySub.setId(View.generateViewId());
-        final RadioButton byFn = new RadioButton(this); byFn.setText("סרוק Function"); byFn.setId(View.generateViewId());
-        rg.addView(bySub); rg.addView(byFn);
-        rg.check(bySub.getId());
+        final RadioButton byFn = new RadioButton(this);
+        byFn.setText("סרוק פקודה");
+        byFn.setId(View.generateViewId());
+        final RadioButton bySub = new RadioButton(this);
+        bySub.setText("סרוק תת-מכשיר");
+        bySub.setId(View.generateViewId());
+        rg.addView(byFn);
+        rg.addView(bySub);
+        rg.check(byFn.getId());
         box.addView(rg);
-
-        final TextView now = new TextView(this);
-        now.setGravity(Gravity.CENTER);
-        now.setPadding(0, dp(8), 0, dp(8));
-        box.addView(now);
 
         LinearLayout nav = new LinearLayout(this);
         nav.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-        Button prev = new Button(this); prev.setText("◀ הקודם");
-        Button sendB = new Button(this); sendB.setText("שלח");
-        Button next = new Button(this); next.setText("הבא ▶");
-        final Button auto = new Button(this); auto.setText("אוטו");
-        for (Button b : new Button[]{prev, sendB, next, auto}) {
-            nav.addView(b, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        final TextView prev = chip("◀"), fire = chip("שלח"), next = chip("▶"), auto = chip("אוטו");
+        for (TextView b : new TextView[]{prev, fire, next, auto}) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
+            lp.setMargins(dp(3), dp(8), dp(3), 0);
+            nav.addView(b, lp);
         }
         box.addView(nav);
 
-        final Runnable fire = () -> {
-            int dd = readNum(d, 0), ss = readNum(s, 0), ff = readNum(f, 0);
-            send(dd, ss, ff, "סורק");
-            now.setText("נשלח: " + dd + "." + ss + " : " + ff);
+        final Runnable sendNow = () -> {
+            int[] c = IrCodes.parse(field.getText().toString());
+            if (c != null) send(c, "סורק");
         };
-        final Runnable step = () -> {
-            EditText target = rg.getCheckedRadioButtonId() == bySub.getId() ? s : f;
-            target.setText(String.valueOf((readNum(target, 0) + 1) % 256));
-            fire.run();
+        final Runnable[] step = new Runnable[1];
+        step[0] = () -> {
+            int[] c = IrCodes.parse(field.getText().toString());
+            if (c == null) return;
+            int i = rg.getCheckedRadioButtonId() == bySub.getId() ? 1 : 2;
+            c[i] = (c[i] + 1) % 256;
+            field.setText(IrCodes.format(c));
+            sendNow.run();
         };
-
         prev.setOnClickListener(v -> {
-            EditText target = rg.getCheckedRadioButtonId() == bySub.getId() ? s : f;
-            target.setText(String.valueOf((readNum(target, 0) + 255) % 256));
-            fire.run();
+            int[] c = IrCodes.parse(field.getText().toString());
+            if (c == null) return;
+            int i = rg.getCheckedRadioButtonId() == bySub.getId() ? 1 : 2;
+            c[i] = (c[i] + 255) % 256;
+            field.setText(IrCodes.format(c));
+            sendNow.run();
         });
-        sendB.setOnClickListener(v -> fire.run());
-        next.setOnClickListener(v -> step.run());
+        fire.setOnClickListener(v -> sendNow.run());
+        next.setOnClickListener(v -> step[0].run());
         auto.setOnClickListener(v -> {
-            if (autoScan != null) {
-                handler.removeCallbacks(autoScan);
-                autoScan = null;
-                auto.setText("אוטו");
-                return;
-            }
+            if (autoScan != null) { stopAutoScan(); auto.setText("אוטו"); return; }
             auto.setText("עצור");
             autoScan = new Runnable() {
                 @Override public void run() {
-                    step.run();
+                    step[0].run();
                     handler.postDelayed(this, 1500);
                 }
             };
@@ -508,41 +684,70 @@ public class MainActivity extends Activity {
                 .setPositiveButton("שמור לכפתור…", null)
                 .setNegativeButton("סגור", null)
                 .create();
-        dlg.setOnDismissListener(x -> {
-            if (autoScan != null) handler.removeCallbacks(autoScan);
-            autoScan = null;
-        });
+        dlg.setOnDismissListener(x -> stopAutoScan());
         dlg.setOnShowListener(x -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            if (autoScan != null) { handler.removeCallbacks(autoScan); autoScan = null; auto.setText("אוטו"); }
-            chooseKeyAndSave(readNum(d, 0), readNum(s, 0), readNum(f, 0));
+            stopAutoScan();
+            auto.setText("אוטו");
+            int[] c = IrCodes.parse(field.getText().toString());
+            if (c != null) chooseKeyAndSave(c);
         }));
         dlg.show();
     }
 
-    private void chooseKeyAndSave(final int d, final int s, final int f) {
+    private TextView chip(String s) {
+        TextView t = text(s, 16, TEXT, true);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(round(KEY, 12));
+        return t;
+    }
+
+    private void chooseKeyAndSave(final int[] code) {
         final List<IrCodes.Key> list = new ArrayList<>(IrCodes.KEYS.values());
         String[] names = new String[list.size()];
-        for (int i = 0; i < names.length; i++) names[i] = list.get(i).label + "   (" + list.get(i).id + ")";
+        for (int i = 0; i < names.length; i++) names[i] = list.get(i).hebrew + "  (" + list.get(i).label + ")";
         new AlertDialog.Builder(this)
-                .setTitle("לשמור " + d + "." + s + " : " + f + " לכפתור:")
-                .setItems(names, (di, which) -> {
-                    IrCodes.setCustom(prefs, list.get(which), d, s, f);
-                    refreshKeyStyles();
-                    toast("נשמר לכפתור " + list.get(which).label);
+                .setTitle("לשמור " + IrCodes.format(code) + " לכפתור:")
+                .setItems(names, (d, which) -> {
+                    IrCodes.setCustom(prefs, list.get(which), code);
+                    refreshKeys();
+                    toast("נשמר לכפתור " + list.get(which).hebrew);
                 })
+                .setNegativeButton("ביטול", null)
+                .show();
+    }
+
+    // ================================================================ settings
+
+    private void applyKeepScreenOn() {
+        if (prefs.getBoolean("keep_on", false)) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    private void showSettings() {
+        final String[] items = {"רטט בלחיצה", "מסך דולק כל עוד האפליקציה פתוחה"};
+        final boolean[] state = {prefs.getBoolean("haptic", true), prefs.getBoolean("keep_on", false)};
+        new AlertDialog.Builder(this)
+                .setTitle("הגדרות")
+                .setMultiChoiceItems(items, state, (d, which, checked) -> state[which] = checked)
+                .setPositiveButton("שמור", (d, w) -> {
+                    prefs.edit().putBoolean("haptic", state[0]).putBoolean("keep_on", state[1]).apply();
+                    applyKeepScreenOn();
+                })
+                .setNeutralButton("איפוס קודים", (d, w) -> new AlertDialog.Builder(this)
+                        .setMessage("למחוק את כל הקודים שבחרת ולחזור לברירת המחדל?")
+                        .setPositiveButton("כן", (a, b) -> {
+                            SharedPreferences.Editor e = prefs.edit();
+                            for (IrCodes.Key k : IrCodes.KEYS.values()) e.remove("code_" + k.id);
+                            e.apply();
+                            refreshKeys();
+                        })
+                        .setNegativeButton("לא", null)
+                        .show())
                 .setNegativeButton("ביטול", null)
                 .show();
     }
 
     private void toast(String msg) {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
-    }
-
-    @Override
-    protected void onPause() {
-        super.onPause();
-        stopRepeat();
-        if (autoScan != null) handler.removeCallbacks(autoScan);
-        autoScan = null;
     }
 }

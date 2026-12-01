@@ -6,154 +6,141 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Code table for the Panasonic SC-XH105 remote (N2QAYB000974 style layout).
+ * Code table for the Panasonic SC-XH105 DVD home theater (remote N2QAYB000974).
  *
- * Panasonic codes are "device.subdevice : function".
- * The theater system answers to two device groups:
- *   DVD  = 176.0  (disc playback, menus, numbers)   - Panasonic DVD standard
- *   AMP  = 160.0  (volume, mute, sources)           - Panasonic audio standard
- * and the remote also drives a Panasonic TV:
- *   TV   = 128.0
+ * Panasonic DVD home theaters use Panasonic device 160 with several subdevices:
+ *   160.0   amplifier: volume, mute, sources
+ *   160.4   tuner
+ *   160.16  sound effects
+ *   160.28  power, numbers, skip
+ *   160.34  disc playback and on-screen menus
+ * and the TV buttons use the Panasonic TV device 128.0.
  *
- * Every value can be changed from inside the app (long-press a button,
- * or Settings), because Panasonic sometimes uses another subdevice
- * (for example when the unit is switched to "REMOTE 2" mode).
+ * Sources: real captures of the N2QAYB000210 remote (SA-PT660) and the SA-PT series code set
+ * in Flipper-IRDB, cross-checked with the Panasonic "DVD Player 160.x" and "Receiver 160.x" tables in irdb.
  */
 public final class IrCodes {
 
-    public static final int GROUP_AMP = 0, GROUP_DVD = 1, GROUP_TV = 2;
-    public static final String[] GROUP_NAMES = {"מגבר (AMP)", "DVD", "טלוויזיה (TV)"};
-    public static final int[] DEFAULT_DEVICE = {160, 176, 128};
-    public static final int[] DEFAULT_SUB = {0, 0, 0};
-
-    /** -1 = no code known yet; the user can assign one with a long-press. */
-    public static final int NONE = -1;
+    /** Confidence of the built-in code. */
+    public static final int SURE = 2, LIKELY = 1, UNKNOWN = 0;
 
     public static final class Key {
-        public final String id, label;
-        public final int group, function;
-        public final boolean verified, repeat;
+        public final String id, label, hebrew;
+        public final int[] code;       // {device, subdevice, function} or null
+        public final int[][] alts;     // other candidate codes for this button
+        public final int confidence;
+        public final boolean repeat;
 
-        Key(String id, String label, int group, int function, boolean verified, boolean repeat) {
-            this.id = id; this.label = label; this.group = group;
-            this.function = function; this.verified = verified; this.repeat = repeat;
+        Key(String id, String label, String hebrew, int[] code, int confidence, boolean repeat, int[][] alts) {
+            this.id = id; this.label = label; this.hebrew = hebrew; this.code = code;
+            this.confidence = confidence; this.repeat = repeat; this.alts = alts;
         }
     }
 
     public static final Map<String, Key> KEYS = new LinkedHashMap<>();
 
-    private static void k(String id, String label, int group, int fn, boolean verified, boolean repeat) {
-        KEYS.put(id, new Key(id, label, group, fn, verified, repeat));
+    private static int[] c(int d, int s, int f) { return new int[]{d, s, f}; }
+
+    private static void k(String id, String label, String he, int[] code, int conf, boolean rep, int[]... alts) {
+        KEYS.put(id, new Key(id, label, he, code, conf, rep, alts));
     }
 
     static {
-        // --- power & TV ---
-        k("POWER",    "⏻",         GROUP_DVD, 61,  true,  false);
-        k("TV_POWER", "TV ⏻",      GROUP_TV,  61,  true,  false);
-        k("TV_INPUT", "INPUT AV",  GROUP_TV,  5,   true,  false);
-        k("TV_VOLUP", "TV VOL +",  GROUP_TV,  32,  true,  true);
-        k("TV_VOLDN", "TV VOL −",  GROUP_TV,  33,  true,  true);
+        // power
+        k("POWER", "⏻", "הדלקה / כיבוי", c(160, 28, 61), SURE, false);
 
-        // --- sources & audio ---
-        k("SUBTITLE", "SUBTITLE",  GROUP_DVD, 145, true,  false);
-        k("SETUP",    "SETUP",     GROUP_DVD, 132, false, false);
-        k("SRC_DVD",  "DVD",       GROUP_AMP, NONE, false, false);
-        k("AUDIO",    "AUDIO",     GROUP_DVD, 51,  true,  false);
-        k("SRC_USB",  "USB",       GROUP_AMP, NONE, false, false);
-        k("SRC_AUX",  "AUX",       GROUP_AMP, NONE, false, false);
-        k("SRC_RADIO","RADIO",     GROUP_AMP, NONE, false, false);
-        k("VOLUP",    "VOL +",     GROUP_AMP, 32,  true,  true);
-        k("VOLDN",    "VOL −",     GROUP_AMP, 33,  true,  true);
-        k("MUTE",     "MUTE",      GROUP_AMP, 50,  true,  false);
+        // sources
+        k("SRC_DVD",   "DVD",   "מקור DVD/CD",   c(160, 34, 164), LIKELY, false, c(160, 0, 163), c(160, 0, 148));
+        k("SRC_USB",   "USB",   "מקור USB",      c(160, 0, 155),  LIKELY, false, c(160, 28, 203), c(160, 0, 132), c(160, 28, 184));
+        k("SRC_AUX",   "AUX",   "מקור AUX",      c(160, 0, 154),  SURE,   false);
+        k("SRC_RADIO", "RADIO", "רדיו FM",       c(160, 4, 164),  SURE,   false);
 
-        // --- transport ---
-        k("PREV",     "⏮",         GROUP_DVD, 73,  true,  false);
-        k("STOP",     "⏹",         GROUP_DVD, 0,   true,  false);
-        k("NEXT",     "⏭",         GROUP_DVD, 74,  true,  false);
-        k("REW",      "⏪",         GROUP_DVD, 4,   true,  true);
-        k("PLAY",     "⏯",         GROUP_DVD, 10,  true,  false);
-        k("FF",       "⏩",         GROUP_DVD, 5,   true,  true);
-        k("PAUSE",    "⏸",         GROUP_DVD, 6,   true,  false);
-        k("EJECT",    "⏏",         GROUP_DVD, 1,   true,  false);
+        // volume
+        k("VOLUP", "+",    "הגברת עוצמה",  c(160, 0, 32), SURE, true);
+        k("VOLDN", "−",    "הנמכת עוצמה",  c(160, 0, 33), SURE, true);
+        k("MUTE",  "MUTE", "השתקה",        c(160, 0, 50), SURE, false);
 
-        // --- menus & navigation ---
-        k("TOPMENU",  "TOP MENU",  GROUP_DVD, 155, true,  false);
-        k("MENU",     "MENU",      GROUP_DVD, 128, false, false);
-        k("UP",       "▲",         GROUP_DVD, 133, false, true);
-        k("DOWN",     "▼",         GROUP_DVD, 134, false, true);
-        k("LEFT",     "◀",         GROUP_DVD, 135, false, true);
-        k("RIGHT",    "▶",         GROUP_DVD, 136, false, true);
-        k("OK",       "OK",        GROUP_DVD, 130, true,  false);
-        k("OPTION",   "OPTION",    GROUP_DVD, NONE, false, false);
-        k("RETURN",   "RETURN",    GROUP_DVD, 129, false, false);
+        // playback
+        k("PREV",  "⏮", "הקודם",       c(160, 28, 73), SURE, false);
+        k("NEXT",  "⏭", "הבא",         c(160, 28, 74), SURE, false);
+        k("REW",   "⏪", "הרצה אחורה",  c(160, 34, 2),  SURE, false);
+        k("FF",    "⏩", "הרצה קדימה",  c(160, 34, 3),  SURE, false);
+        k("PLAY",  "▶",  "ניגון",       c(160, 34, 10), SURE, false, c(160, 28, 10));
+        k("PAUSE", "⏸", "השהיה",       c(160, 34, 6),  SURE, false);
+        k("STOP",  "⏹", "עצירה",       c(160, 34, 0),  SURE, false);
 
-        // --- sound / misc ---
-        k("SOUND",    "SOUND",     GROUP_AMP, NONE, false, false);
-        k("SRD",      "SRD",       GROUP_AMP, NONE, false, false);
-        k("SLOW",     "SLOW",      GROUP_DVD, NONE, false, false);
-        k("FRAME",    "FRAME",     GROUP_DVD, NONE, false, false);
+        // menus & navigation
+        k("TOPMENU", "TOP MENU", "תפריט ראשי", c(160, 34, 171), SURE, false, c(160, 28, 171));
+        k("MENU",    "MENU",     "תפריט",      c(160, 34, 192), SURE, false);
+        k("UP",      "▲",  "למעלה",  c(160, 34, 52), SURE, true);
+        k("DOWN",    "▼",  "למטה",   c(160, 34, 53), SURE, true);
+        k("LEFT",    "◀",  "שמאלה",  c(160, 34, 55), SURE, true);
+        k("RIGHT",   "▶",  "ימינה",  c(160, 34, 54), SURE, true);
+        k("OK",      "OK", "אישור",  c(160, 34, 198), SURE, false);
+        k("RETURN",  "↩",  "חזרה",   c(160, 34, 196), SURE, false);
+        k("OPTION",  "OPTION", "אפשרויות", c(160, 34, 87), LIKELY, false, c(160, 34, 142));
 
-        // --- numbers ---
-        k("N1", "1", GROUP_DVD, 16, true, false);
-        k("N2", "2", GROUP_DVD, 17, true, false);
-        k("N3", "3", GROUP_DVD, 18, true, false);
-        k("N4", "4", GROUP_DVD, 19, true, false);
-        k("N5", "5", GROUP_DVD, 20, true, false);
-        k("N6", "6", GROUP_DVD, 21, true, false);
-        k("N7", "7", GROUP_DVD, 22, true, false);
-        k("N8", "8", GROUP_DVD, 23, true, false);
-        k("N9", "9", GROUP_DVD, 24, true, false);
-        k("N0", "0", GROUP_DVD, 25, true, false);
-        k("CANCEL", "CANCEL", GROUP_DVD, NONE, false, false);
-        k("N10", "≥10", GROUP_DVD, 137, true, false);
+        // disc & sound
+        k("SUBTITLE", "SUBTITLE", "כתוביות",      c(160, 34, 174), SURE, false);
+        k("AUDIO",    "AUDIO",    "שפת שמע",     c(160, 34, 51),  SURE, false);
+        k("SETUP",    "SETUP",    "הגדרות מערכת", c(160, 34, 181), SURE, false);
+        k("SOUND",    "SOUND",    "אפקט צליל",    c(160, 16, 131), SURE, false, c(160, 20, 176));
+        k("SRD",      "SRD",      "סראונד",       c(160, 0, 196),  LIKELY, false, c(160, 18, 177), c(160, 18, 48), c(160, 0, 180));
+        k("SLOW",     "SLOW",     "הילוך איטי",   null, UNKNOWN, false, c(160, 34, 3), c(160, 34, 2));
+        k("FRAME",    "FRAME",    "פריים בודד",   null, UNKNOWN, false);
+
+        // numbers
+        String[] he = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"};
+        for (int n = 1; n <= 9; n++) k("N" + n, String.valueOf(n), he[n], c(160, 28, 15 + n), SURE, false);
+        k("N0",     "0",      "0",       c(160, 28, 25),  SURE, false);
+        k("N10",    "≥10",    "10 ומעלה", c(160, 28, 132), SURE, false);
+        k("CANCEL", "CANCEL", "ביטול",   c(160, 34, 128), SURE, false);
+
+        // TV (Panasonic TV device 128.0)
+        k("TV_POWER", "TV ⏻",  "הדלקת טלוויזיה", c(128, 0, 61), SURE, false);
+        k("TV_INPUT", "INPUT", "כניסת AV",      c(128, 0, 5),  SURE, false);
+        k("TV_VOLUP", "+",     "עוצמת TV +",    c(128, 0, 32), SURE, true);
+        k("TV_VOLDN", "−",     "עוצמת TV −",    c(128, 0, 33), SURE, true);
     }
 
     private IrCodes() {}
 
-    // ---------- resolved codes (defaults + user changes) ----------
-
-    public static int groupDevice(SharedPreferences p, int g) {
-        return p.getInt("g" + g + "_dev", DEFAULT_DEVICE[g]);
-    }
-
-    public static int groupSub(SharedPreferences p, int g) {
-        return p.getInt("g" + g + "_sub", DEFAULT_SUB[g]);
-    }
-
-    public static void setGroup(SharedPreferences p, int g, int dev, int sub) {
-        p.edit().putInt("g" + g + "_dev", dev).putInt("g" + g + "_sub", sub).apply();
-    }
-
-    /** Which group the red power button uses (theater power can live on DVD or AMP). */
-    public static int powerGroup(SharedPreferences p) {
-        return p.getInt("power_group", GROUP_DVD);
-    }
-
-    /** Returns {device, subdevice, function} or null when the key has no code. */
+    /** Returns {device, subdevice, function} (user's choice first), or null when unknown. */
     public static int[] resolve(SharedPreferences p, Key key) {
-        String custom = p.getString("key_" + key.id, null);
+        String custom = p.getString("code_" + key.id, null);
         if (custom != null) {
-            String[] a = custom.split(",");
-            if (a.length == 3) {
-                try {
-                    return new int[]{Integer.parseInt(a[0]), Integer.parseInt(a[1]), Integer.parseInt(a[2])};
-                } catch (NumberFormatException ignored) { }
-            }
+            int[] v = parse(custom);
+            if (v != null) return v;
         }
-        if (key.function == NONE) return null;
-        int g = key.id.equals("POWER") ? powerGroup(p) : key.group;
-        return new int[]{groupDevice(p, g), groupSub(p, g), key.function};
+        return key.code;
     }
 
     public static boolean isCustom(SharedPreferences p, Key key) {
-        return p.contains("key_" + key.id);
+        return p.contains("code_" + key.id);
     }
 
-    public static void setCustom(SharedPreferences p, Key key, int d, int s, int f) {
-        p.edit().putString("key_" + key.id, d + "," + s + "," + f).apply();
+    public static void setCustom(SharedPreferences p, Key key, int[] code) {
+        p.edit().putString("code_" + key.id, format(code)).apply();
     }
 
     public static void clearCustom(SharedPreferences p, Key key) {
-        p.edit().remove("key_" + key.id).apply();
+        p.edit().remove("code_" + key.id).apply();
+    }
+
+    public static String format(int[] code) {
+        return code == null ? "—" : code[0] + "." + code[1] + ":" + code[2];
+    }
+
+    /** Parses "160.34:198" (also accepts commas or spaces). */
+    public static int[] parse(String s) {
+        String[] a = s.trim().split("[^0-9]+");
+        if (a.length != 3) return null;
+        try {
+            int[] v = {Integer.parseInt(a[0]), Integer.parseInt(a[1]), Integer.parseInt(a[2])};
+            for (int x : v) if (x < 0 || x > 255) return null;
+            return v;
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 }
