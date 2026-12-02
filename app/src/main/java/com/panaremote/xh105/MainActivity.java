@@ -28,10 +28,16 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import android.os.Build;
+import android.widget.CheckBox;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends Activity {
 
@@ -449,11 +455,11 @@ public class MainActivity extends Activity {
         if (k.repeat) {
             repeater = new Runnable() {
                 @Override public void run() {
-                    send(c, null);
-                    handler.postDelayed(this, 130);
+                    send(c, null, 1);
+                    handler.postDelayed(this, 140);
                 }
             };
-            handler.postDelayed(repeater, 420);
+            handler.postDelayed(repeater, 500);
         }
     }
 
@@ -463,34 +469,79 @@ public class MainActivity extends Activity {
     }
 
     private final Runnable ledOff = () -> led.setBackground(oval(LED_OFF));
+    private final ExecutorService irThread = Executors.newSingleThreadExecutor();
+    private final AtomicBoolean busy = new AtomicBoolean(false);
+
+    /** Frames per press (a real remote repeats the frame while the key is held). */
+    private int frames() {
+        return prefs.getInt("frames", 3);
+    }
+
+    /** Carrier actually used: the chosen one, moved inside the ranges the phone reports. */
+    private int carrier() {
+        int want = prefs.getInt("carrier", PanasonicIr.CARRIER_HZ);
+        if (ir == null) return want;
+        try {
+            ConsumerIrManager.CarrierFrequencyRange[] ranges = ir.getCarrierFrequencies();
+            if (ranges == null || ranges.length == 0) return want;
+            int best = want, bestDist = Integer.MAX_VALUE;
+            for (ConsumerIrManager.CarrierFrequencyRange r : ranges) {
+                int v = Math.max(r.getMinFrequency(), Math.min(r.getMaxFrequency(), want));
+                int dist = Math.abs(v - want);
+                if (dist < bestDist) { best = v; bestDist = dist; }
+            }
+            return best;
+        } catch (Exception e) {
+            return want;
+        }
+    }
 
     private void send(int[] c, String label) {
+        send(c, label, frames());
+    }
+
+    private void send(final int[] c, String label, final int nFrames) {
         if (label != null) status.setText(label + "   ·   " + IrCodes.format(c));
         led.setBackground(oval(LED_ON));
         handler.removeCallbacks(ledOff);
         handler.postDelayed(ledOff, 160);
         if (ir == null || !ir.hasIrEmitter()) return;
-        try {
-            ir.transmit(PanasonicIr.CARRIER_HZ, PanasonicIr.pattern(c[0], c[1], c[2], 1));
-        } catch (Exception ex) {
-            status.setText("שגיאה בשליחה: " + ex.getMessage());
-        }
+        if (!busy.compareAndSet(false, true)) return;   // previous transmission still running
+        final int hz = carrier();
+        final boolean cycles = prefs.getBoolean("cycles", false);
+        irThread.execute(() -> {
+            try {
+                int[] p = PanasonicIr.pattern(c[0], c[1], c[2], nFrames);
+                if (cycles) p = PanasonicIr.toCycles(p, hz);
+                ir.transmit(hz, p);
+            } catch (final Exception ex) {
+                handler.post(() -> new AlertDialog.Builder(this)
+                        .setTitle("שגיאה בשליחה")
+                        .setMessage(String.valueOf(ex))
+                        .setPositiveButton("סגור", null)
+                        .show());
+            } finally {
+                busy.set(false);
+            }
+        });
     }
 
     // ================================================================ menu
 
     private void showMenu() {
         String[] items = {
+                "אבחון ובדיקת שידור",
                 editMode ? "סיום עריכת קודים" : "עריכת קודים לכפתורים",
                 "מאתר קודים (סריקה)",
-                "הגדרות",
+                "הגדרות שידור",
                 "על הקודים"
         };
         new AlertDialog.Builder(this)
                 .setItems(items, (d, which) -> {
-                    if (which == 0) setEditMode(!editMode);
-                    else if (which == 1) showFinder(null);
-                    else if (which == 2) showSettings();
+                    if (which == 0) showDiagnostics();
+                    else if (which == 1) setEditMode(!editMode);
+                    else if (which == 2) showFinder(null);
+                    else if (which == 3) showSettings();
                     else showAbout();
                 })
                 .show();
@@ -499,6 +550,80 @@ public class MainActivity extends Activity {
     private void setEditMode(boolean on) {
         editMode = on;
         editBanner.setVisibility(on ? View.VISIBLE : View.GONE);
+    }
+
+    private void showDiagnostics() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(4), dp(20), 0);
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("טלפון: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
+                .append(" · Android ").append(Build.VERSION.RELEASE).append('\n');
+        boolean has = ir != null && ir.hasIrEmitter();
+        sb.append("משדר IR: ").append(has ? "קיים" : "לא נמצא").append('\n');
+        if (has) {
+            try {
+                ConsumerIrManager.CarrierFrequencyRange[] r = ir.getCarrierFrequencies();
+                sb.append("תדרים נתמכים: ");
+                if (r == null || r.length == 0) sb.append("לא דווח");
+                else for (ConsumerIrManager.CarrierFrequencyRange x : r)
+                    sb.append(x.getMinFrequency()).append("–").append(x.getMaxFrequency()).append(" Hz  ");
+                sb.append('\n');
+            } catch (Exception e) {
+                sb.append("תדרים נתמכים: שגיאה (").append(e.getMessage()).append(")\n");
+            }
+        }
+        sb.append("משדר כעת: ").append(carrier()).append(" Hz, ").append(frames()).append(" פעמים לכל לחיצה")
+                .append(prefs.getBoolean("cycles", false) ? ", ביחידות מחזורים" : "").append("\n\n");
+        sb.append("כוון את הקצה העליון של הטלפון (שם המשדר) ישר אל חלון החיישן של המערכת, ממרחק של 1–3 מטרים.");
+        TextView info = text(sb.toString(), 14, Color.parseColor("#C9D3DC"), false);
+        box.addView(info);
+
+        box.addView(sectionTitle("בדיקות"));
+        Object[][] tests = {
+                {"הדלקה / כיבוי של המערכת", new int[]{160, 28, 61}},
+                {"השתקה של המערכת", new int[]{160, 0, 50}},
+                {"הגברת עוצמה", new int[]{160, 0, 32}},
+                {"הדלקת טלוויזיה Panasonic", new int[]{128, 0, 61}},
+        };
+        for (Object[] t : tests) {
+            final int[] code = (int[]) t[1];
+            TextView b = chip(t[0] + "   " + IrCodes.format(code));
+            b.setTextSize(14);
+            b.setOnClickListener(v -> send(code, (String) t[0]));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
+            lp.topMargin = dp(6);
+            box.addView(b, lp);
+        }
+
+        final TextView cam = chip("שידור רציף 5 שניות (לבדיקה במצלמה)");
+        cam.setTextSize(14);
+        cam.setOnClickListener(v -> {
+            final long end = System.currentTimeMillis() + 5000;
+            handler.post(new Runnable() {
+                @Override public void run() {
+                    send(new int[]{0, 0, 255}, "בדיקת מצלמה", 2);
+                    if (System.currentTimeMillis() < end) handler.postDelayed(this, 300);
+                }
+            });
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
+        lp.topMargin = dp(6);
+        box.addView(cam, lp);
+        TextView camHelp = text("בזמן השידור כוון מצלמה של טלפון אחר אל הקצה העליון של הטלפון הזה. נקודת אור סגולה מהבהבת = המשדר עובד.",
+                12, MUTED, false);
+        camHelp.setPadding(0, dp(6), 0, 0);
+        box.addView(camHelp);
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        new AlertDialog.Builder(this)
+                .setTitle("אבחון ובדיקת שידור")
+                .setView(sv)
+                .setPositiveButton("סגור", null)
+                .setNeutralButton("הגדרות שידור", (d, w) -> showSettings())
+                .show();
     }
 
     private void showAbout() {
@@ -723,14 +848,68 @@ public class MainActivity extends Activity {
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
+    private RadioGroup radioRow(String[] labels, int[] values, int current, final int[] out) {
+        RadioGroup rg = new RadioGroup(this);
+        rg.setOrientation(RadioGroup.HORIZONTAL);
+        for (int i = 0; i < labels.length; i++) {
+            final int v = values[i];
+            RadioButton rb = new RadioButton(this);
+            rb.setText(labels[i]);
+            rb.setId(View.generateViewId());
+            rb.setOnClickListener(x -> out[0] = v);
+            rg.addView(rb);
+            if (v == current) rg.check(rb.getId());
+        }
+        out[0] = current;
+        return rg;
+    }
+
+    private TextView sectionTitle(String s) {
+        TextView t = text(s, 14, Color.parseColor("#9AA7B4"), true);
+        t.setPadding(0, dp(12), 0, dp(2));
+        return t;
+    }
+
     private void showSettings() {
-        final String[] items = {"רטט בלחיצה", "מסך דולק כל עוד האפליקציה פתוחה"};
-        final boolean[] state = {prefs.getBoolean("haptic", true), prefs.getBoolean("keep_on", false)};
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(4), dp(20), 0);
+
+        final int[] frames = new int[1], carrier = new int[1];
+        box.addView(sectionTitle("כמה פעמים לשדר כל לחיצה"));
+        box.addView(radioRow(new String[]{"1", "2", "3", "5"}, new int[]{1, 2, 3, 5}, frames(), frames));
+        box.addView(sectionTitle("תדר גל נושא"));
+        box.addView(radioRow(new String[]{"36k", "37k", "38k", "40k"}, new int[]{36000, 37000, 38000, 40000},
+                prefs.getInt("carrier", PanasonicIr.CARRIER_HZ), carrier));
+
+        final CheckBox cycles = new CheckBox(this);
+        cycles.setText("שידור ביחידות מחזורים (רק אם שום דבר אחר לא עוזר)");
+        cycles.setChecked(prefs.getBoolean("cycles", false));
+        final CheckBox haptic = new CheckBox(this);
+        haptic.setText("רטט בלחיצה");
+        haptic.setChecked(prefs.getBoolean("haptic", true));
+        final CheckBox keepOn = new CheckBox(this);
+        keepOn.setText("מסך דולק כל עוד האפליקציה פתוחה");
+        keepOn.setChecked(prefs.getBoolean("keep_on", false));
+        box.addView(sectionTitle("עוד"));
+        box.addView(cycles);
+        box.addView(haptic);
+        box.addView(keepOn);
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+
         new AlertDialog.Builder(this)
-                .setTitle("הגדרות")
-                .setMultiChoiceItems(items, state, (d, which, checked) -> state[which] = checked)
+                .setTitle("הגדרות שידור")
+                .setView(sv)
                 .setPositiveButton("שמור", (d, w) -> {
-                    prefs.edit().putBoolean("haptic", state[0]).putBoolean("keep_on", state[1]).apply();
+                    prefs.edit()
+                            .putInt("frames", frames[0])
+                            .putInt("carrier", carrier[0])
+                            .putBoolean("cycles", cycles.isChecked())
+                            .putBoolean("haptic", haptic.isChecked())
+                            .putBoolean("keep_on", keepOn.isChecked())
+                            .apply();
                     applyKeepScreenOn();
                 })
                 .setNeutralButton("איפוס קודים", (d, w) -> new AlertDialog.Builder(this)
