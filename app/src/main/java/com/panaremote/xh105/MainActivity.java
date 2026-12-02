@@ -728,95 +728,205 @@ public class MainActivity extends Activity {
         autoScan = null;
     }
 
+    // history of codes sent by the finder, newest last
+    private final List<int[]> finderHistory = new ArrayList<>();
+
+    private static final String[] PRESET_NAMES = {
+            "חיפוש הדלקה/כיבוי  (160.?:61)",
+            "חיפוש הגברת עוצמה  (160.?:32)",
+            "סריקת פקודות 160.34",
+            "סריקת פקודות 160.0",
+            "סריקת פקודות 160.28",
+            "סריקת פקודות 160.16",
+            "סריקת פקודות 160.4",
+    };
+    // {device, subdevice, function, which part to step: 1 = subdevice, 2 = function}
+    private static final int[][] PRESETS = {
+            {160, 0, 61, 1},
+            {160, 0, 32, 1},
+            {160, 34, 0, 2},
+            {160, 0, 0, 2},
+            {160, 28, 0, 2},
+            {160, 16, 0, 2},
+            {160, 4, 0, 2},
+    };
+
     private void showFinder(int[] start) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(8), dp(20), 0);
+        box.setPadding(dp(18), dp(4), dp(18), 0);
 
-        TextView help = new TextView(this);
-        help.setText("כוון את הטלפון למערכת ולחץ \"הבא\" (או \"אוטו\") עד שהמערכת מגיבה. אז לחץ \"שמור לכפתור\".\n"
-                + "רוב פקודות הדיסק נמצאות ב-160.34, והפעלה ומספרים ב-160.28.");
+        TextView help = text("1. בחר סריקה.  2. כוון את הטלפון למערכת ולחץ ▶ (אוטומטי).\n"
+                + "3. ברגע שהמערכת מגיבה – לחץ על \"הגיב!\". תופיע רשימת הקודים האחרונים: שלח כל אחד שוב כדי לגלות מי בדיוק עובד, ושמור אותו לכפתור.",
+                13, Color.parseColor("#C9D3DC"), false);
         box.addView(help);
 
-        final EditText field = new EditText(this);
-        field.setInputType(InputType.TYPE_CLASS_PHONE);
-        field.setGravity(Gravity.CENTER);
-        field.setTextSize(22);
-        field.setText(IrCodes.format(start != null ? start : new int[]{160, 34, 0}));
-        box.addView(field);
+        final int[] cur = start != null ? start.clone() : new int[]{160, 34, 0};
+        final int[] stepPart = {2};
+        final int[] speed = {1500};
 
-        final RadioGroup rg = new RadioGroup(this);
-        rg.setOrientation(RadioGroup.HORIZONTAL);
-        final RadioButton byFn = new RadioButton(this);
-        byFn.setText("סרוק פקודה");
-        byFn.setId(View.generateViewId());
-        final RadioButton bySub = new RadioButton(this);
-        bySub.setText("סרוק תת-מכשיר");
-        bySub.setId(View.generateViewId());
-        rg.addView(byFn);
-        rg.addView(bySub);
-        rg.check(byFn.getId());
-        box.addView(rg);
+        final TextView presetBtn = chip(PRESET_NAMES[2]);
+        presetBtn.setTextSize(14);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
+        plp.topMargin = dp(10);
+        box.addView(presetBtn, plp);
+
+        final TextView big = text(IrCodes.format(cur), 34, Color.WHITE, true);
+        big.setGravity(Gravity.CENTER);
+        big.setPadding(0, dp(10), 0, dp(2));
+        box.addView(big);
+        final TextView sub = text("", 12, MUTED, false);
+        sub.setGravity(Gravity.CENTER);
+        box.addView(sub);
+
+        final Runnable showCur = () -> {
+            big.setText(IrCodes.format(cur));
+            sub.setText(stepPart[0] == 1 ? "סורק תת-מכשיר (המספר האמצעי)" : "סורק פקודה (המספר האחרון)");
+        };
+        showCur.run();
+
+        presetBtn.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setItems(PRESET_NAMES, (d, w) -> {
+                    stopAutoScan();
+                    cur[0] = PRESETS[w][0]; cur[1] = PRESETS[w][1]; cur[2] = PRESETS[w][2];
+                    stepPart[0] = PRESETS[w][3];
+                    presetBtn.setText(PRESET_NAMES[w]);
+                    showCur.run();
+                }).show());
+
+        // speed
+        final int[] spOut = new int[1];
+        box.addView(sectionTitle("מהירות סריקה אוטומטית"));
+        RadioGroup sp = radioRow(new String[]{"מהיר", "רגיל", "איטי"}, new int[]{800, 1500, 2500}, 1500, spOut);
+        for (int i = 0; i < sp.getChildCount(); i++) {
+            final int val = new int[]{800, 1500, 2500}[i];
+            sp.getChildAt(i).setOnClickListener(x -> speed[0] = val);
+        }
+        box.addView(sp);
+
+        final Runnable fire = () -> {
+            int[] c = cur.clone();
+            finderHistory.add(c);
+            if (finderHistory.size() > 40) finderHistory.remove(0);
+            send(c, "סורק");
+            showCur.run();
+        };
+        final Runnable stepFwd = () -> {
+            cur[stepPart[0]] = (cur[stepPart[0]] + 1) % 256;
+            fire.run();
+        };
 
         LinearLayout nav = new LinearLayout(this);
         nav.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-        final TextView prev = chip("◀"), fire = chip("שלח"), next = chip("▶"), auto = chip("אוטו");
-        for (TextView b : new TextView[]{prev, fire, next, auto}) {
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
-            lp.setMargins(dp(3), dp(8), dp(3), 0);
+        final TextView prev = chip("◀"), once = chip("שלח"), auto = chip("▶ אוטו"), next = chip("▶|");
+        for (TextView b : new TextView[]{prev, once, auto, next}) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(50), 1);
+            lp.setMargins(dp(3), dp(10), dp(3), 0);
             nav.addView(b, lp);
         }
         box.addView(nav);
 
-        final Runnable sendNow = () -> {
-            int[] c = IrCodes.parse(field.getText().toString());
-            if (c != null) send(c, "סורק");
-        };
-        final Runnable[] step = new Runnable[1];
-        step[0] = () -> {
-            int[] c = IrCodes.parse(field.getText().toString());
-            if (c == null) return;
-            int i = rg.getCheckedRadioButtonId() == bySub.getId() ? 1 : 2;
-            c[i] = (c[i] + 1) % 256;
-            field.setText(IrCodes.format(c));
-            sendNow.run();
-        };
         prev.setOnClickListener(v -> {
-            int[] c = IrCodes.parse(field.getText().toString());
-            if (c == null) return;
-            int i = rg.getCheckedRadioButtonId() == bySub.getId() ? 1 : 2;
-            c[i] = (c[i] + 255) % 256;
-            field.setText(IrCodes.format(c));
-            sendNow.run();
+            stopAutoScan(); auto.setText("▶ אוטו");
+            cur[stepPart[0]] = (cur[stepPart[0]] + 255) % 256;
+            fire.run();
         });
-        fire.setOnClickListener(v -> sendNow.run());
-        next.setOnClickListener(v -> step[0].run());
+        once.setOnClickListener(v -> fire.run());
+        next.setOnClickListener(v -> { stopAutoScan(); auto.setText("▶ אוטו"); stepFwd.run(); });
         auto.setOnClickListener(v -> {
-            if (autoScan != null) { stopAutoScan(); auto.setText("אוטו"); return; }
-            auto.setText("עצור");
+            if (autoScan != null) { stopAutoScan(); auto.setText("▶ אוטו"); return; }
+            auto.setText("⏸ עצור");
             autoScan = new Runnable() {
                 @Override public void run() {
-                    step[0].run();
-                    handler.postDelayed(this, 1500);
+                    stepFwd.run();
+                    handler.postDelayed(this, speed[0]);
                 }
             };
             handler.post(autoScan);
         });
 
+        final TextView hit = text("הגיב!", 22, Color.WHITE, true);
+        hit.setGravity(Gravity.CENTER);
+        hit.setBackground(keyBackground(S_POWER));
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64));
+        hlp.topMargin = dp(12);
+        box.addView(hit, hlp);
+        hit.setOnClickListener(v -> {
+            stopAutoScan();
+            auto.setText("▶ אוטו");
+            showRecent();
+        });
+
+        TextView found = chip("קודים שמצאתי עד עכשיו");
+        found.setTextSize(14);
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+        flp.topMargin = dp(8);
+        box.addView(found, flp);
+        found.setOnClickListener(v -> showFound());
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
         final AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle("מאתר קודים")
-                .setView(box)
-                .setPositiveButton("שמור לכפתור…", null)
+                .setView(sv)
                 .setNegativeButton("סגור", null)
                 .create();
         dlg.setOnDismissListener(x -> stopAutoScan());
-        dlg.setOnShowListener(x -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            stopAutoScan();
-            auto.setText("אוטו");
-            int[] c = IrCodes.parse(field.getText().toString());
-            if (c != null) chooseKeyAndSave(c);
-        }));
         dlg.show();
+    }
+
+    /** After "responded!": the last codes sent, newest first, each can be resent and saved. */
+    private void showRecent() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(4), dp(18), 0);
+        box.addView(text("המערכת מגיבה בעיכוב קטן, לכן הקוד הנכון הוא אחד האחרונים. שלח כל אחד שוב וראה מי עושה את הפעולה:",
+                13, Color.parseColor("#C9D3DC"), false));
+        int n = finderHistory.size();
+        for (int i = n - 1; i >= Math.max(0, n - 6); i--) {
+            final int[] c = finderHistory.get(i);
+            LinearLayout r = new LinearLayout(this);
+            r.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+            TextView code = text(IrCodes.format(c), 18, Color.WHITE, true);
+            code.setGravity(Gravity.CENTER_VERTICAL);
+            TextView again = chip("שלח");
+            TextView save = chip("זה עובד ✓");
+            again.setOnClickListener(v -> send(c, "בדיקה"));
+            save.setOnClickListener(v -> { rememberFound(c); chooseKeyAndSave(c); });
+            r.addView(code, new LinearLayout.LayoutParams(0, dp(48), 1.3f));
+            LinearLayout.LayoutParams a = new LinearLayout.LayoutParams(0, dp(44), 1);
+            a.setMargins(dp(4), dp(4), dp(4), dp(4));
+            r.addView(again, a);
+            LinearLayout.LayoutParams b = new LinearLayout.LayoutParams(0, dp(44), 1.2f);
+            b.setMargins(dp(4), dp(4), dp(4), dp(4));
+            r.addView(save, b);
+            box.addView(r);
+        }
+        if (n == 0) box.addView(text("עוד לא נשלחו קודים.", 14, MUTED, false));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        new AlertDialog.Builder(this)
+                .setTitle("איזה קוד עבד?")
+                .setView(sv)
+                .setPositiveButton("סגור", null)
+                .show();
+    }
+
+    private void rememberFound(int[] c) {
+        String list = prefs.getString("found", "");
+        String item = IrCodes.format(c);
+        if (!(" " + list + " ").contains(" " + item + " ")) list = (list + " " + item).trim();
+        prefs.edit().putString("found", list).apply();
+    }
+
+    private void showFound() {
+        String list = prefs.getString("found", "").trim();
+        new AlertDialog.Builder(this)
+                .setTitle("קודים שמצאתי")
+                .setMessage(list.isEmpty() ? "עדיין אין. כשתמצא קוד שעובד, לחץ עליו \"זה עובד ✓\"." : list.replace(" ", "\n")
+                        + "\n\nאפשר לשלוח לי את הרשימה הזו כדי שאעדכן את ברירות המחדל.")
+                .setPositiveButton("סגור", null)
+                .show();
     }
 
     private TextView chip(String s) {
